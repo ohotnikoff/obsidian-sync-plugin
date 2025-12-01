@@ -5,12 +5,14 @@ interface SyncPluginSettings {
     syncMode: 'auto' | 'manual';
     apiUrl: string;
     apiKey: string;
+    exclusionList: string;
 }
 
 const DEFAULT_SETTINGS: SyncPluginSettings = {
     syncMode: 'manual', // По умолчанию ручной режим
     apiUrl: '',
     apiKey: '',
+    exclusionList: 'Личные заметки/, Приватное/', // Пример: папки "Личные заметки" и "Приватное" по умолчанию исключены
 }
 
 export default class SyncPlugin extends Plugin {
@@ -75,6 +77,10 @@ export default class SyncPlugin extends Plugin {
 
     // Вспомогательный метод для загрузки одного файла
     private async uploadFile(file: TFile) {
+        if (!this.shouldSync(file.path)) {
+            return; // Пропускаем загрузку, если файл исключен
+        }
+
         const content = await this.app.vault.read(file);
         const remoteFile: RemoteFile = {
             path: file.path,
@@ -93,6 +99,12 @@ export default class SyncPlugin extends Plugin {
         const localFilesMap = new Map(this.app.vault.getFiles().map(f => [f.path, f]));
 
         for (const remoteFile of remoteFiles) {
+            // !!! Добавляем проверку перед обработкой загрузки !!!
+            if (!this.shouldSync(remoteFile.path)) {
+                console.log(`Исключен из загрузки: ${remoteFile.path}`);
+                continue; // Переходим к следующему файлу в цикле
+            }
+
             const localFile = localFilesMap.get(remoteFile.path);
 
             if (!localFile) {
@@ -138,7 +150,7 @@ export default class SyncPlugin extends Plugin {
 	    // Отслеживаем изменение файла (когда пользователь закончил писать и файл сохранился)
 	    this.registerEvent(
 	        this.app.vault.on('modify', (file) => {
-	            if (file instanceof TFile) {
+	            if (file instanceof TFile && this.shouldSync(file.path)) {
 	                console.log(`Файл изменен, автосинхронизация: ${file.path}`);
 	                this.uploadFile(file); // Функция для загрузки конкретного файла
 	            }
@@ -148,7 +160,7 @@ export default class SyncPlugin extends Plugin {
 	    // Отслеживаем создание файла
 	    this.registerEvent(
 	        this.app.vault.on('create', (file) => {
-	             if (file instanceof TFile) {
+	             if (file instanceof TFile && this.shouldSync(file.path)) {
 	                 this.uploadFile(file);
 	             }
 	        })
@@ -157,12 +169,30 @@ export default class SyncPlugin extends Plugin {
 	    // Отслеживаем удаление файла
 	     this.registerEvent(
 	        this.app.vault.on('delete', (file) => {
-	             if (file instanceof TFile) {
+	             if (file instanceof TFile && this.shouldSync(file.path)) {
 	                 this.deleteFileOnServer(file);
 	             }
 	        })
 	    );
 	}
+
+    // Функция-помощник для проверки, нужно ли синхронизировать файл
+    private shouldSync(filePath: string): boolean {
+        // Разбиваем список исключений из настроек на массив путей
+        const exclusions = this.settings.exclusionList
+            .split('\n') // Разделяем по новой строке
+            .map(s => s.trim()) // Убираем пробелы по краям
+            .filter(s => s.length > 0); // Удаляем пустые строки
+
+        for (const excludedPath of exclusions) {
+            // Проверяем, начинается ли путь файла с исключенного пути
+            if (filePath.startsWith(excludedPath)) {
+                console.log(`Исключен из синхронизации: ${filePath} из-за правила "${excludedPath}"`);
+                return false; 
+            }
+        }
+        return true;
+    }
 
 	onunload() {
 
@@ -227,5 +257,18 @@ class SyncSettingTab extends PluginSettingTab {
 					this.plugin.settings.apiKey = value;
 					await this.plugin.saveSettings();
 				}));
+
+		containerEl.createEl('h3', {text: 'Фильтрация синхронизации'});
+        
+        new Setting(containerEl)
+            .setName('Список исключений')
+            .setDesc('Введите пути к папкам или заметкам, которые НЕ будут синхронизированы. Каждый путь с новой строки.')
+            .addTextArea(area => area
+                .setValue(this.plugin.settings.exclusionList)
+                .onChange(async (value) => {
+                    this.plugin.settings.exclusionList = value;
+                    await this.plugin.saveData(this.plugin.settings);
+                })
+            );
     }
 }
